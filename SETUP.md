@@ -87,8 +87,3 @@ git push -u origin <branch>
 ```
 
 Never commit `node_modules`, `.next`, `dist`, `.env`, logs, or editor folders.
-
-## 7. Who to ask
-
-- Branch, PR, and access issues: Shezan (lead)
-- Docker and database setup: backend owner (to be confirmed)
