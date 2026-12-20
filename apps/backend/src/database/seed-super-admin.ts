@@ -11,7 +11,7 @@ dotenv.config();
 const BCRYPT_ROUNDS = 10;
 
 async function seedSuperAdmin(): Promise<void> {
-  const email = process.env.SUPER_ADMIN_EMAIL;
+  const email = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.SUPER_ADMIN_PASSWORD;
   const fullName = process.env.SUPER_ADMIN_NAME ?? 'Super Admin';
 
