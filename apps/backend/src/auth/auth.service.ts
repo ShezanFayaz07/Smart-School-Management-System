@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -11,6 +12,7 @@ import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { Repository } from 'typeorm';
 import { PasswordResetToken } from '../database/entities/password-reset-token.entity';
+import { RefreshToken } from '../database/entities/refresh-token.entity';
 import { User, UserStatus } from '../database/entities/user.entity';
 import { MailService } from '../mail/mail.service';
 import { AuthResponseDto, MessageDto, UserDto } from './dto/auth-response.dto';
@@ -25,11 +27,15 @@ const BCRYPT_ROUNDS = 10;
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     @InjectRepository(User)
     private readonly users: Repository<User>,
     @InjectRepository(PasswordResetToken)
     private readonly resetTokens: Repository<PasswordResetToken>,
+    @InjectRepository(RefreshToken)
+    private readonly refreshTokens: Repository<RefreshToken>,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
     private readonly mail: MailService,
@@ -63,6 +69,17 @@ export class AuthService {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
+    const record = await this.refreshTokens.findOne({
+      where: { tokenHash: this.hashToken(dto.refreshToken) },
+    });
+
+    if (!record || record.revokedAt || record.expiresAt < new Date()) {
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+
+    record.revokedAt = new Date();
+    await this.refreshTokens.save(record);
+
     const user = await this.users.findOne({
       where: { id: userId },
       relations: { roles: { role: true } },
@@ -76,7 +93,9 @@ export class AuthService {
   }
 
   async forgotPassword(dto: ForgotPasswordDto): Promise<MessageDto> {
-    const user = await this.users.findOne({ where: { email: dto.email } });
+    const user = await this.users.findOne({
+      where: { email: dto.email.trim().toLowerCase() },
+    });
 
     if (user) {
       const token = randomBytes(32).toString('hex');
@@ -88,7 +107,15 @@ export class AuthService {
       });
 
       await this.resetTokens.save(record);
-      await this.mail.sendPasswordReset(user.email, token);
+
+      try {
+        await this.mail.sendPasswordReset(user.email, token);
+      } catch (error: unknown) {
+        this.logger.error(
+          `Failed to send password reset email to ${user.email}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+      }
     }
 
     return { message: 'If the account exists, a password reset link has been sent.' };
@@ -115,6 +142,8 @@ export class AuthService {
     record.usedAt = new Date();
     await this.resetTokens.save(record);
 
+    await this.revokeAllRefreshTokens(user.id);
+
     return { message: 'Password has been reset.' };
   }
 
@@ -129,10 +158,13 @@ export class AuthService {
     user.mustChangePassword = false;
     await this.users.save(user);
 
+    await this.revokeAllRefreshTokens(userId);
+
     return { message: 'Password has been changed.' };
   }
 
-  async logout(): Promise<MessageDto> {
+  async logout(userId: string): Promise<MessageDto> {
+    await this.revokeAllRefreshTokens(userId);
     return { message: 'Logged out.' };
   }
 
@@ -151,7 +183,7 @@ export class AuthService {
 
   private findUserByEmail(email: string): Promise<User | null> {
     return this.users.findOne({
-      where: { email },
+      where: { email: email.trim().toLowerCase() },
       relations: { roles: { role: true } },
     });
   }
@@ -169,15 +201,34 @@ export class AuthService {
       secret: this.config.get<string>('JWT_ACCESS_SECRET'),
       expiresIn,
     });
+
+    const refreshTtl = Number(this.config.get<string>('JWT_REFRESH_TTL') ?? 604800);
     const refreshToken = await this.jwt.signAsync(
       { sub: user.id },
       {
         secret: this.config.get<string>('JWT_REFRESH_SECRET'),
-        expiresIn: Number(this.config.get<string>('JWT_REFRESH_TTL') ?? 604800),
+        expiresIn: refreshTtl,
       },
     );
 
+    await this.refreshTokens.save(
+      this.refreshTokens.create({
+        userId: user.id,
+        tokenHash: this.hashToken(refreshToken),
+        expiresAt: new Date(Date.now() + refreshTtl * 1000),
+      }),
+    );
+
     return { accessToken, refreshToken, expiresIn, user: this.toUserDto(user) };
+  }
+
+  private async revokeAllRefreshTokens(userId: string): Promise<void> {
+    await this.refreshTokens
+      .createQueryBuilder()
+      .update(RefreshToken)
+      .set({ revokedAt: new Date() })
+      .where('user_id = :userId AND revoked_at IS NULL', { userId })
+      .execute();
   }
 
   private toUserDto(user: User): UserDto {
