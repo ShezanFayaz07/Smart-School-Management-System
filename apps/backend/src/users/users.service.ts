@@ -1,8 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, Repository } from 'typeorm';
 import { Role } from '../database/entities/role.entity';
-import { User } from '../database/entities/user.entity';
+import { User, UserStatus } from '../database/entities/user.entity';
 import { ListUsersDto } from './dto/list-users.dto';
 import { RoleDto } from './dto/role.dto';
 import { PaginatedUsersDto, UserDto } from './dto/user.dto';
@@ -38,7 +38,10 @@ export class UsersService {
       });
     }
     if (query.role) {
-      queryBuilder.andWhere('role.name = :roleName', { roleName: query.role });
+      queryBuilder.andWhere(
+        'EXISTS (SELECT 1 FROM user_roles ur INNER JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = user.id AND r.name = :roleName)',
+        { roleName: query.role },
+      );
     }
 
     const [items, total] = await queryBuilder
@@ -50,7 +53,15 @@ export class UsersService {
     return { items: items.map((user) => this.toDto(user)), total, page, limit };
   }
 
-  async updateStatus(id: string, dto: UpdateUserStatusDto): Promise<UserDto> {
+  async updateStatus(
+    id: string,
+    dto: UpdateUserStatusDto,
+    currentUserId: string,
+  ): Promise<UserDto> {
+    if (id === currentUserId && dto.status === UserStatus.INACTIVE) {
+      throw new BadRequestException('You cannot deactivate your own account');
+    }
+
     const user = await this.users.findOne({
       where: { id },
       relations: { roles: { role: true } },
@@ -65,8 +76,11 @@ export class UsersService {
     return this.toDto(user);
   }
 
-  async findRoles(): Promise<RoleDto[]> {
-    const roles = await this.roles.find({ order: { name: 'ASC' } });
+  async findRoles(schoolId?: string): Promise<RoleDto[]> {
+    const roles = await this.roles.find({
+      where: schoolId ? [{ schoolId }, { schoolId: IsNull() }] : undefined,
+      order: { name: 'ASC' },
+    });
     return roles.map((role) => ({
       id: role.id,
       name: role.name,

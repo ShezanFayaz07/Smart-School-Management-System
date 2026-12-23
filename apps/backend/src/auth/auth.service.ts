@@ -13,6 +13,7 @@ import { createHash, randomBytes } from 'crypto';
 import { Repository } from 'typeorm';
 import { PasswordResetToken } from '../database/entities/password-reset-token.entity';
 import { RefreshToken } from '../database/entities/refresh-token.entity';
+import { School, SchoolStatus } from '../database/entities/school.entity';
 import { User, UserStatus } from '../database/entities/user.entity';
 import { MailService } from '../mail/mail.service';
 import { AuthResponseDto, MessageDto, UserDto } from './dto/auth-response.dto';
@@ -36,6 +37,8 @@ export class AuthService {
     private readonly resetTokens: Repository<PasswordResetToken>,
     @InjectRepository(RefreshToken)
     private readonly refreshTokens: Repository<RefreshToken>,
+    @InjectRepository(School)
+    private readonly schools: Repository<School>,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
     private readonly mail: MailService,
@@ -50,6 +53,7 @@ export class AuthService {
     if (user.status !== UserStatus.ACTIVE) {
       throw new ForbiddenException('Account is inactive');
     }
+    await this.assertSchoolActive(user.schoolId);
 
     user.lastLoginAt = new Date();
     await this.users.save(user);
@@ -88,6 +92,7 @@ export class AuthService {
     if (!user || user.status !== UserStatus.ACTIVE) {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
+    await this.assertSchoolActive(user.schoolId);
 
     return this.buildAuthResponse(user);
   }
@@ -179,6 +184,16 @@ export class AuthService {
     }
 
     return this.toUserDto(user);
+  }
+
+  private async assertSchoolActive(schoolId: string | null): Promise<void> {
+    if (!schoolId) {
+      return;
+    }
+    const school = await this.schools.findOne({ where: { id: schoolId } });
+    if (!school || school.status !== SchoolStatus.ACTIVE) {
+      throw new ForbiddenException('School is inactive');
+    }
   }
 
   private findUserByEmail(email: string): Promise<User | null> {

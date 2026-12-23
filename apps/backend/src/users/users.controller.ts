@@ -8,10 +8,12 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
+import { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { RoleName } from '../database/entities/role.entity';
 import { ListUsersDto } from './dto/list-users.dto';
 import { RoleDto } from './dto/role.dto';
@@ -38,13 +40,17 @@ export class UsersController {
   updateStatus(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateUserStatusDto,
+    @CurrentUser() currentUser: JwtPayload,
   ): Promise<UserDto> {
-    return this.usersService.updateStatus(id, dto);
+    return this.usersService.updateStatus(id, dto, currentUser.sub);
   }
 
   @Get('roles')
-  @ApiOperation({ summary: 'List available roles' })
-  findRoles(): Promise<RoleDto[]> {
-    return this.usersService.findRoles();
+  @ApiOperation({ summary: 'List available roles (optionally filtered by school)' })
+  @ApiQuery({ name: 'schoolId', required: false, format: 'uuid' })
+  findRoles(
+    @Query('schoolId', new ParseUUIDPipe({ optional: true })) schoolId?: string,
+  ): Promise<RoleDto[]> {
+    return this.usersService.findRoles(schoolId);
   }
 }
